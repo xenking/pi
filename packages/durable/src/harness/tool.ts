@@ -18,6 +18,7 @@ import { defineDocFamily } from "../documents.ts";
 import { AssistantEntry, ToolResultEntry } from "../entries.ts";
 import type { ExecutionEnv } from "../env/index.ts";
 import { errorMessage } from "../errors.ts";
+import { ToolReconciled } from "../signals.ts";
 import { defineTask } from "../tasks.ts";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, utf8ByteLength } from "../truncate.ts";
 import type {
@@ -109,13 +110,15 @@ export type ToolTaskCheckpoint =
 	| {
 			phase: "execute";
 			arguments: JsonObject;
-			replay: "safe" | "unsafe";
+			replay: Replay;
 			wake?: WakeReason;
 			checkpoint?: JsonValue;
 			tool?: string;
 	  }
 	/** The call is parked: the `sleeping` or `waiting` state holds this checkpoint (spec suspendable §4.2). */
-	| { phase: "parked"; arguments: JsonObject; replay: "safe" | "unsafe"; checkpoint?: JsonValue; tool?: string };
+	| { phase: "parked"; arguments: JsonObject; replay: Replay; checkpoint?: JsonValue; tool?: string };
+
+type Replay = NonNullable<ToolRegistration["replay"]>;
 
 /**
  * A model-issued call's result is its transcript entry; a nested call's result is in its caller's
@@ -262,8 +265,10 @@ export const ToolTask = defineTask<ToolTaskInput, ToolTaskCheckpoint, ToolTaskRe
 		},
 		/** Recovery after intent: rerun only when the stored and the current policy both say `safe`. */
 		execute: async (task, runtime, context) => {
-			const { arguments: args, replay, wake, checkpoint, tool: resolved } = task.state.checkpoint;
+			const intent = task.state.checkpoint;
+			const { arguments: args, replay, wake, checkpoint, tool: resolved } = intent;
 			const call = resolvedCall(await readCall(runtime, task.input, context), resolved, context);
+			if (replay === "reconcile") return reconcile(runtime, task.input, call, intent, context);
 			// Also before an interruption result: its `afterTool` hooks may be what cut the task off.
 			if (cutOffTooOften(task, runtime)) return endCutOff(runtime, task, call, context);
 			const tool = await resolveTool(runtime, task.input, call.name, context);
@@ -326,6 +331,26 @@ export const ToolTask = defineTask<ToolTaskInput, ToolTaskCheckpoint, ToolTaskRe
 		await settleFromSlot(runtime, task.input, call, hooks, { status: "aborted" }, code, message, context);
 	},
 });
+
+async function reconcile(
+	runtime: Runtime,
+	input: ToolTaskInput,
+	call: ToolHookCall,
+	intent: Extract<ToolTaskCheckpoint, { phase: "execute" }>,
+	context: Context,
+): Promise<void> {
+	const key = "outcome";
+	const outcome = await runtime.readSignal(ToolReconciled, key, context);
+	if (outcome?.kind === "value") {
+		const tool = await toolForLimits(runtime, input, call.name, context);
+		return reject(runtime, input, call, tool, { output: [{ type: "text", text: outcome.value.result }] }, context);
+	}
+	await runtime.commit(async (tx) => {
+		const slot = toolSlot(await tx.doc(LiveDoc, runtime.conversationId), runtime.taskId);
+		if (slot !== undefined) slot.status = "sleeping";
+		return { status: "sleeping", checkpoint: intent, signals: [ToolReconciled.key(key)] };
+	}, context);
+}
 
 /**
  * Park the call at its gates, before it runs (spec suspendable §5.1): the task sleeps at `call`, its slot `sleeping`,

@@ -151,6 +151,7 @@ export {
 	type SignalState,
 	type SignalToken,
 	SubmissionSettled,
+	ToolReconciled,
 } from "./signals.ts";
 export { MemoryStorage } from "./storage/memory.ts";
 export { defineTask } from "./tasks.ts";
