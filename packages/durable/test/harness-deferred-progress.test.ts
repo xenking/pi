@@ -14,6 +14,7 @@ import {
 	type Harness,
 	LiveDoc,
 	type LiveState,
+	ToolReconciled,
 	ToolResultEntry,
 } from "@earendil-works/pi-durable";
 import { obj } from "@earendil-works/pi-schema";
@@ -253,7 +254,7 @@ describe("tool output", () => {
 	 * A tool that writes a line every 20 ms until its invocation is cancelled on its first run. A later run waits for
 	 * cancellation while `stall` is set (`stalled` resolves then), and otherwise writes one line and returns.
 	 */
-	function streamingTool(replay: "safe" | "unsafe") {
+	function streamingTool(replay: "safe" | "unsafe" | "reconcile") {
 		const lines: string[] = [];
 		const state = { runs: 0, lines, stall: false, stalled: deferred() };
 		const registration = defineTool({
@@ -360,6 +361,37 @@ describe("tool output", () => {
 		expect(results(await allEntries(opened.root))).toEqual([
 			`${stored}|<harness>\n[error] Tool work was interrupted and may have partially run\n</harness>`,
 		]);
+		await opened.harness.close(context);
+	});
+
+	it("parks an interrupted tool until the host supplies a verified result", async () => {
+		const storage = new ControlledStorage();
+		const setup = slowSetup(50);
+		const { registration, state } = streamingTool("reconcile");
+		addTool(setup.registry, registration);
+		setup.faux.setResponses([
+			fauxAssistantMessage([fauxToolCall("work", {}, { id: "c1" })], { stopReason: "toolUse" }),
+		]);
+		let opened = await open(storage, setup);
+		const submission = await opened.root.submit({ type: "input", content: "go" }, context);
+		await waitFor(() => state.runs === 1);
+		await crash(opened.harness);
+
+		setup.faux.setResponses([fauxAssistantMessage([fauxText("done")])]);
+		opened = await open(storage, setup);
+		await waitFor(async () => (await storedLive(storage, opened.root.id))?.tools?.[0]?.status === "sleeping");
+		const taskId = (await storedLive(storage, opened.root.id))?.tools?.[0]?.taskId;
+		if (taskId === undefined) throw new Error("Expected a parked tool task");
+		expect(state.runs).toBe(1);
+		expect(results(await allEntries(opened.root))).toEqual([]);
+		await crash(opened.harness);
+		opened = await open(storage, setup);
+		expect(await opened.harness.signal(taskId, ToolReconciled, "outcome", { result: "verified" }, context)).toBe(
+			"delivered",
+		);
+		expect((await (await opened.harness.submission(submission.id, context))!.wait(context)).status).toBe("done");
+		expect(results(await allEntries(opened.root))).toEqual(["verified"]);
+		expect(state.runs).toBe(1);
 		await opened.harness.close(context);
 	});
 

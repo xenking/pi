@@ -181,6 +181,13 @@ export const SubmissionSettled = defineSignal({
 	),
 });
 
+/** Deliver the externally verified result of a tool call parked after interruption, under the key `outcome`. */
+export const ToolReconciled = defineSignal({
+	name: "pi.tool-reconciled",
+	version: 1,
+	schema: obj({ result: str() }),
+});
+
 /** Whether a submission settled: answered (`done`) or not (`unanswered`). */
 export function isSettled(record: SubmissionRecord): record is SettledSubmissionRecord {
 	return record.status === "done" || record.status === "unanswered";
