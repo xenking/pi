@@ -427,8 +427,12 @@ export type ToolRegistration<
 	TDetails extends JsonValue = JsonValue,
 	C extends JsonValue = JsonValue,
 > = Tool<TParameters> & {
-	/** Whether an interrupted execution may rerun on recovery. Default `unsafe`. */
-	readonly replay?: "safe" | "unsafe";
+	/**
+	 * Recovery after interrupted execution: `safe` reruns, `unsafe` reports an interruption (default), and
+	 * `reconcile` waits for a host to deliver `ToolReconciled` under the key `outcome`. Reconciliation never reruns
+	 * the original call. Its verified outcome is passed to the model as text.
+	 */
+	readonly replay?: "safe" | "unsafe" | "reconcile";
 	/** Default: the settings' `toolExecution`. One sequential call makes its whole round sequential. */
 	readonly executionMode?: ToolExecutionMode;
 	/**
